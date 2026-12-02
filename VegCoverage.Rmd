@@ -344,9 +344,11 @@ for (lakeDir in lakeDirs.list) {
 
 1.  Manually combine all the field notes into polygon fields representing the extents of different plant species, and also the lake boundaries. Add the land area as a polygon
 
-2.  Join to the coverage grid from earlier, adding an attribute for each class. This attribute is calculated from the following formula for species $k$: $$ c_{k_1} =  \frac{A_{k_1} \bar{c}_{k_1}} {\sum_{k=1} ^ n A_k \bar c_k}  c $$
+2.  Join to the coverage grid from earlier, adding an attribute for each class. This attribute is calculated from the following formula for class $k_1$ out of $k_n$ classes present in this cell: $$ c_{k_1} =  \frac{A_{k_1} \bar{c}_{k_1}} {\sum_{k=1} ^ n A_k \bar c_k}  c $$
 
-    Where $c_k$ is the coverage for species $k$, $A_k$ is the intersection of the area polygon with this cell, $\sum A$ is the total area of all polygons overlapping this cell, $\bar {c_k}$ is the average coverage for cells containing ONLY species $k$, and $c$ is the overall coverage as calculated from NDVI above. Note that if only one species is present, $A_k = \sum A$ and $\bar c_k = \sum \bar c$
+    Where $c_k$ is the coverage for class $k$, $A_k$ is the intersection of the area polygon with this cell, $\sum A$ is the total area of all polygons overlapping this cell, $\bar c_k$ is the average coverage for cells containing ONLY class $k$, and $c$ is the overall coverage as calculated from NDVI above. Note that if only one species is present, $A_{k_1} = \sum A_k$ and $\bar c_{k_1} = \sum \bar c_k$
+
+Since I need to get the means for single-class cells $\bar c_k$ before I can apply this, I will first calculate it based only on areas, then refine to update the cells containing multiple classes.
 
 ```{r}
 library(sf)
@@ -354,9 +356,7 @@ library(dplyr)
 library(tidyr)
 ```
 
-Function to create a classified grid
-
-TODO: Add coefficient for relative veg converage densities. Calculated similar to area, but using the mean coverage of single-species cells
+Function to create a classified grid.
 
 ```{r}
 classifyGrid <- function(gpkg, lake, classes){
@@ -386,8 +386,6 @@ classifyGrid <- function(gpkg, lake, classes){
     left_join(st_drop_geometry(grid) |> select(grid_id, coverage), by = "grid_id") |>
     mutate(class_coverage = coverage * weight) |>
     select(grid_id, Class, class_coverage)
-  
-  # TODO: Add correction based on expected density per class.
   
   # ---- 3. Unknown: coverage but no class polygon ---------------------------
   unknown <- grid |>
@@ -419,11 +417,10 @@ classifyGrid <- function(gpkg, lake, classes){
 
 ```{r}
 # Define starting variables
-# orthos_path = "/media/northross/New Volume/Orthos"
-# lakeDirs.list = list.dirs(orthos_path, recursive=FALSE)[1:25]
-
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
 coverages_gpkg = 'coverages_2026-11-24.gpkg'
+# survey lakes gpkg
+lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes")
 lakeList <- st_layers(coverages_gpkg)$name
 
 datalist <- vector("list", length=length(lakeList))
@@ -445,32 +442,85 @@ st_write(df, "coverage_by_class_Tmask.gpkg", delete_layer = TRUE)
 
 ## Get average coverage by single-class cell, use this to adjust classified coverage in multi-class cells
 
+Now that I have a baseline, I can estimate the average coverage that this species has when it exists alone, then use this to update the multi-class cells.
+
 ```{r}
 # Get list of classes
-classList <- names(table(classes$Class))
+classVec <- names(table(classes$Class))
 
-# Mean value of non-zero, single-species cell
-mean(df[df$Nu > 0, "Nu"])$Nu
-mean(df[df$Nu > 0 & df$coverage - df$Nu < 0.00001, "Nu"]$Nu)
-mean(df[df$Nu > 0 & df$coverage - df$Nu == 0, "Nu"]$Nu)
+# Grand mean coverage for aquatic vegetation
+aquaticVeg <- (df[["Tt"]] < 1e-5) & (df[["coverage"]] > 0)
+grandMean <- mean(df[aquaticVeg,]$coverage)
+
+# Get mean coverage for single-class cells
+classMeans <- sapply(classVec, function(cl) {
+  if (!cl %in% names(df)) return(NA_real_)
+  x <- df[[cl]]
+  single <- x > 0 & abs(df$coverage - x) < 1e-5
+  if (length(x[single]) > 2){
+    return (mean(x[single]))
+  } else {
+    # For classes with less than two independent cells, just use the grand mean
+    return(grandMean) 
+  }
+})
+barplot(classMeans)
+```
+
+Now, adjust the coverages for the multi-class cells based on these averages
+
+```{r}
+adjustClassCoverage <- function(df, classMeans, exclude = c("unknown")) {
+  # Class columns that exist in df and have a usable mean
+  cols <- intersect(names(classMeans), names(df))
+  cols <- setdiff(cols, exclude)
+  means <- classMeans[cols]
+  
+  vals <- as.matrix(st_drop_geometry(df)[, cols])   # n_cells x n_classes
+  w    <- sweep(vals, 2, means, `*`)                # old_k * cbar_k
+  rs   <- rowSums(w)
+  
+  adj <- w / rs * df$coverage                       # renormalize to coverage
+  adj[rs == 0, ] <- 0                               # cells with no classes -> avoid 0/0
+  
+  df[cols] <- as.data.frame(adj)
+  df
+}
+
+df_adj <- adjustClassCoverage(df, classMeans)
+
+# Sanity check: classes (incl. unknown) still sum to coverage
+class_cols <- setdiff(names(df_adj), c("coverage", "grid_id", "groupID", "geom"))
+stopifnot(all(abs(rowSums(st_drop_geometry(df_adj)[class_cols]) - df_adj$coverage) < 1e-9))
+
+st_write(df, "coverage_by_class_Tmask.gpkg", layer = "adjusted_coveragebyclass", delete_layer = TRUE)
+
 ```
 
 ## Summarize coverage by lake
 
 ```{r}
+
+
 # group by lake ID and get sum
-cov_by_lake <- df |>
-  # Exclude Koutujarvi for now
-  
+cov_by_lake <- df_adj |>
   select(groupID,coverage, Nu, Spg) |>
   group_by(groupID) |>
   summarise(
-    covMean = mean(coverage),
-    NuSum = sum(Nu),
-    NuMean = mean(Nu, na.rm = TRUE), NuSd = sd(Nu, na.rm = TRUE),
-    SpgSum = sum(Spg),
-    SpgMean = mean(Spg, na.rm = TRUE), SpgSd = sd(Spg, na.rm = TRUE)
-  )
+    covMean = mean(coverage), count=n(),
+    NuCount = sum(Nu > 1e-5),NuMean = mean(Nu, na.rm = TRUE), NuSd = sd(Nu, na.rm = TRUE),
+    SpgCount = sum(Spg > 1e-5), SpgMean = mean(Spg, na.rm = TRUE), SpgSd = sd(Spg, na.rm = TRUE)
+  ) |>
+  # Drop Koutujarvi (12) for now
+  filter(groupID != 12) |>
+  # Join to surveylakes gpkg
+  st_join(lakePolys, by=join_by(groupID))
+```
+
+```{r}
+
+plot(cov_by_lake$NuMean, cov_by_lake$Y, col="red")
+points(cov_by_lake$SpgMean, cov_by_lake$Y, col="green")
 ```
 
 ```{r}

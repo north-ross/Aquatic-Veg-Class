@@ -1,0 +1,15 @@
+---
+title: "Misc analysis"
+output: html_document
+---
+
+Depth points by lake
+
+```{r}
+library(sf)
+depthpath <- "/home/northross/Documents/Thesis_Data/InitialAnalysis/PlantTrack_copy_analysis.gpkg"
+depthPt <- read_sf(depthpath, layer="depth_measurement_lakes")
+
+table(depthPt$lake_nimi)
+hist(depthPt$Depth_cm)
+```
