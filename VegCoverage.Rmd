@@ -166,9 +166,9 @@ TODO: remove cells that are partially null? Or record the non-null area?
 
 $$c=\frac{1}{n}\sum_{i=1}^n f_i 
 \begin{cases}
-    1,  &0.6 \le x_i \\
-    \frac{x_i}{(0.6-0.1)}, & 0.1 \le x_i  <  0.6 \\
-    0, & x_i < 0.1
+    1,  &b \le x_i \\
+    \frac{x_i-a}{(b-a)}, & a \le x_i  <  b \\
+    0, & x_i < a
 \end{cases}$$
 
 ```{r}
@@ -420,7 +420,7 @@ classifyGrid <- function(gpkg, lake, classes){
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
 coverages_gpkg = 'coverages_2026-11-24.gpkg'
 # survey lakes gpkg
-lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes")
+lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes_updated")
 lakeList <- st_layers(coverages_gpkg)$name
 
 datalist <- vector("list", length=length(lakeList))
@@ -500,21 +500,29 @@ st_write(df, "coverage_by_class_Tmask.gpkg", layer = "adjusted_coveragebyclass",
 ## Summarize coverage by lake
 
 ```{r}
+class_cols <- intersect(classVec, names(df_adj))
+class_cols <- c(class_cols, "unknown") # re-add unknown
 
-
-# group by lake ID and get sum
 cov_by_lake <- df_adj |>
-  select(groupID,coverage, Nu, Spg) |>
+  st_drop_geometry() |> 
   group_by(groupID) |>
   summarise(
-    covMean = mean(coverage), count=n(),
-    NuCount = sum(Nu > 1e-5),NuMean = mean(Nu, na.rm = TRUE), NuSd = sd(Nu, na.rm = TRUE),
-    SpgCount = sum(Spg > 1e-5), SpgMean = mean(Spg, na.rm = TRUE), SpgSd = sd(Spg, na.rm = TRUE)
+    covMean = mean(coverage),
+    count   = n(),
+    across(
+      all_of(class_cols),
+      list(
+        Count = ~ sum(.x > 1e-5),
+        Mean  = ~ mean(.x, na.rm = TRUE),
+        Sd    = ~ sd(.x, na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"        # e.g. Nu_Count, Nu_Mean, Nu_Sd
+    ),
+    .groups = "drop"
   ) |>
-  # Drop Koutujarvi (12) for now
-  filter(groupID != 12) |>
+  filter(groupID != 12) |>             # remove Koutujarvi
   # Join to surveylakes gpkg
-  st_join(lakePolys, by=join_by(groupID))
+  left_join(lakePolys, by = "groupID")
 ```
 
 ```{r}
@@ -525,6 +533,22 @@ points(cov_by_lake$SpgMean, cov_by_lake$Y, col="green")
 
 ```{r}
 # plot(cov_by_lake$covMean, type="l", ylim=c(0,1))
-plot(cov_by_lake$NuMean, col="red", type="l")
-lines(cov_by_lake$SpgMean, col="green")
+plot(cov_by_lake$Nu_Mean, col="red", type="l")
+lines(cov_by_lake$Spg_Mean, col="green")
+```
+
+```{r}
+library(ggplot2)
+
+long <- cov_by_lake |>
+  select(groupID, Y, logArea, ends_with("_Mean")) |>
+  pivot_longer(ends_with("_Mean"), names_to = "Class", values_to = "Mean",
+               names_pattern = "(.*)_Mean")
+
+ggplot(long, aes(Y, Mean, colour = Class)) + geom_point() + facet_wrap(~Class, scales="free")
+```
+
+```{r}
+
+ggplot(long, aes(logArea, Mean, colour = Class)) + geom_point() + facet_wrap(~Class, scales="free")
 ```
