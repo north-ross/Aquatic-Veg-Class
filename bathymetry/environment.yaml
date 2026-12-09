@@ -1,0 +1,14 @@
+name: bathy
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.9
+  - pip<24.1
+  - numpy<1.24
+  - pandas
+  - scipy
+  - rasterio
+  - geopandas
+  - pip:
+    - -r requirements_direct.txt

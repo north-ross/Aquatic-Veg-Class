@@ -4,6 +4,7 @@
 *.qmd
 *.gpkg*
 *.qgz
+*.pyc
 
 # Private
 .private/*
