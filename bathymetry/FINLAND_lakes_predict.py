@@ -1,8 +1,8 @@
 
 """
 ML Lake bathymetry prediction
-Using model and weights developed by Martinsen et al. (2023). Model trained on x lakes in Denmark.
-See environment.yaml for conda environment installation
+Using model and weights developed by Martinsen et al. (2023). Model trained on 211 lakes in Denmark.
+Use environment.yaml for conda environment installation.
 
 Code adapted from "Example notebook.ipynb" from the paper's Github repo
 Changes:
@@ -14,6 +14,7 @@ Changes:
         Each DEM is downloaded from a buffer around the lake equal to the square root of lake surface area.
         E.g. a 1 ha lake will have a 100m buffer to collect the DEM from
     - DEMs are cropped so that their dimensions are divisible by 16
+    - It also samples by depth measurement points to add predicted depth for each point.
 """
 
 #Load libraries, model definition and helper functions
@@ -21,7 +22,6 @@ import torch #Deep learning library
 import rasterio as rio #Geographic raster handling
 from rasterio.transform import Affine
 from rasterio.features import rasterize
-from matplotlib import pyplot as plt #Plotting
 from model import UNet #Model definition
 import numpy as np #Grid/array manipulation
 import geopandas as gpd # for loading polygon to make mask
@@ -67,14 +67,14 @@ def center_crop_to_multiple(arr, profile, m=16):
 
 #Scale data range to -1 to 1
 #Min-max values are min-max elevations in dataset
-def dem_scale(dem, min_val=134, max_val=370):
+def dem_scale(dem, min_val=134, max_val=401):
     zero_one = (dem - min_val)/(max_val - min_val)
     minus_one = (zero_one*2)-1
     
     return(minus_one)
 
 #Scale range back to original (from -1 to 1)
-def dem_inv_scale(dem_scale, min_val=134, max_val=370):
+def dem_inv_scale(dem_scale, min_val=134, max_val=401):
     zero_one = (dem_scale + 1)/2
     orig_scale = zero_one*(max_val - min_val) + min_val
     
