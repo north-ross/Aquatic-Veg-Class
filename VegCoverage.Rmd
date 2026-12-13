@@ -9,7 +9,7 @@ library(sf)
 
 ```
 
-# Get Coverage by Grid from Orthos
+# Initial coverage estimate from orthos
 
 ## Pre-processing
 
@@ -147,20 +147,26 @@ Generate a 10x10m grid covering the image area bounding box. Remove grid cells w
 TODO: restrict this to the image extent? For example for the very large lakes we just did a small area of
 
 ```{r}
-getLakeGrid <- function(ndvi_bbox){
+getLakeGrid <- function(ndvi_bbox, lakePoly){
   # Get corner 
   corner <- st_bbox(ndvi_bbox)[c("xmin", "ymin")]
   # round to ten to align with other grids
   grid_corner <- round(corner/10, 0)*10
   
   lake_grid <- st_make_grid(ndvi_bbox, cellsize=10, offset=grid_corner)
-  return (lake_grid)
+  
+  # Keep only cells touching the lake polygon(s)
+  lakeGeom <- st_transform(st_geometry(lakePoly), st_crs(lake_grid))
+  hits <- lengths(st_intersects(lake_grid, lakeGeom)) > 0
+  lake_grid[hits]
 }
 ```
 
 ## Fractional coverage
 
 Using the following algorithm, get the fractional coverage over the grid.
+
+Start off with $a=0$ and $b=0.5$. Then, in a separate script, we will sample from this, measure actual fractional veg cover, and then find optimal $a$ and $b$ values for each lake.
 
 TODO: remove cells that are partially null? Or record the non-null area?
 
@@ -174,7 +180,7 @@ $$c=\frac{1}{n}\sum_{i=1}^n f_i
 ```{r}
 getFractionalCoverage <- function(ndvi, grid){
   # First apply the classification to the NDVI
-  cutoffs <- c(0, 0.6)
+  cutoffs <- c(0, 0.5)
   classifiedNDVI <- ifel(ndvi < cutoffs[1], 0,
                          ifel(ndvi < cutoffs[2], ndvi / (cutoffs[2] - cutoffs[1]), 1))
   print("classfied NDVI")
@@ -211,10 +217,10 @@ cacheFallback = function(stepFunction, stepArgs, stepOutfile, useCache, exportIn
 }
 
 # Define function to export coverage from ortho
-exportCoverageFromOrthos <- function(lakeDir, useCache=TRUE, exportIntermediates=TRUE, skipCompleted=TRUE){
+exportCoverageFromOrthos <- function(lakeDir, lakePolys, useCache=TRUE, exportIntermediates=TRUE, skipCompleted=TRUE){
   outdir = file.path(lakeDir, "outputs")
   dir.create(outdir, showWarnings = FALSE)
-  outCoverageGpkg = paste("coverages_",Sys.Date(),".gpkg", sep="")
+  outCoverageGpkg = paste("coveragegrids/coverages_",Sys.Date(),".gpkg", sep="")
   outCoverageLayer = basename(lakeDir)
   
   # Starting point is the "georeferenced" merged image, if it exists
@@ -300,11 +306,15 @@ exportCoverageFromOrthos <- function(lakeDir, useCache=TRUE, exportIntermediates
     # Remove merged grid from memory
     rm(merged)
 
+    # Get current lake polygon geometries basd on groupID
+    groupID = as.integer(substring(outCoverageLayer,1,2))
+    lakePoly = lakePolys[lakePolys$groupID == groupID, ]
+    
     # Generate grid
     ndvi_bbox <- st_as_sf(st_as_sfc(st_bbox(ndvi)))
-    grid <- getLakeGrid(ndvi_bbox)
-    coverage <- getFractionalCoverage(eviMask, vect(grid))
-    print("Got EVI coverage grid, EVI masked")
+    grid <- getLakeGrid(ndvi_bbox, lakePoly)
+    coverage <- getFractionalCoverage(evi, vect(grid))
+    print("Got EVI coverage grid")
 
     # Write coverage grid to gpkg
     writeVector(
@@ -327,15 +337,18 @@ lakeDirs.list = list.dirs(orthos_path, recursive=FALSE)[1:25]
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
 Tt = classes[classes$Class == "Tt",]
 
+lakesPath = "/home/northross/Documents/Thesis_Data/Aquatic-Veg-Class/gpkg/SurveyLakes.gpkg"
+lakePolys = read_sf(lakesPath, "SurveyLakes_updated")
+
 # Set to TRUE to used cached images if they exist
 useCache = TRUE
 # Set to true to skip a file if its final output already exists
-skipCompleted = TRUE
+skipCompleted = FALSE
 # And whether to export intermediate files
 exportIntermediates = FALSE
 
 for (lakeDir in lakeDirs.list) {
-  exportCoverageFromOrthos(lakeDir, useCache, exportIntermediates, skipCompleted)
+  exportCoverageFromOrthos(lakeDir, lakePolys, useCache, exportIntermediates, skipCompleted)
   tmpFiles(remove=TRUE)
 }
 ```
