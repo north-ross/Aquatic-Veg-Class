@@ -1,0 +1,262 @@
+---
+title: "regression-bathymetry"
+output: html_document
+---
+
+```{r}
+library(rstan)
+library(dplyr)
+library(sf)
+```
+
+# Pre-processing
+
+From the depth measurement points, calculate distance-to-shore for each.
+
+```{r}
+depthPath <- "/home/northross/Documents/Thesis_Data/InitialAnalysis/PlantTrack_copy_analysis.gpkg"
+pts <- read_sf(depthPath, "depth_measurement_lakes")
+
+lakesPath = "/home/northross/Documents/Thesis_Data/Aquatic-Veg-Class/gpkg/SurveyLakes.gpkg"
+lakePolys = read_sf(lakesPath, "SurveyLakes_updated")
+
+# Convert lakePolys to lines, 
+lakeLines <- st_boundary(st_geometry(lakePolys))
+# calculate "distance to nearest feature" for each pts to lakeLines, adding a new column "distance" to save this distance in
+d_mat <- st_distance(pts, lakeLines)
+pts$distance     <- as.numeric(apply(d_mat, 1, min))
+```
+
+# Regression
+
+Using the measured depth points, with added distance to shore, get the slope of the regression.
+
+## Priors
+
+Slope ($m$): Used a lognormal prior for slopes, since they vary a lot between roughly 0.3 and 8% by my estimations (based on visually inspecting the plots). Lognormal around -4.2 (= 1.5% mean slope).
+
+Between-lake log slope SD ($\tau$): Half-normal distribution. 0 most likely, decreasing to 1
+
+```{r}
+# "Prior predictive check"
+x = seq(-7,-1.5, length=50)
+plot(exp(x), dnorm(x, -4.2, 1))
+```
+
+```{stan, output.var="model"}
+// Hierarchical linear depth ~ distance-to-shore model, one slope m per lake
+
+data {
+  int<lower=1> N;                       // number of depth points
+  int<lower=1> J;                       // number of lakes
+  array[N] int<lower=1, upper=J> lake;  // lake index (1..J) for each point
+  vector<lower=0>[N] d;                 // observed distance to shore (m)
+  vector<lower=0>[N] z;                 // measured depth (m)
+  vector<lower=0>[J] b_scale;           // prior SD of the shoreline intercept, per lake
+  real<lower=0> sigma_d;                // GNSS distance error (m), ~2.5
+  real<lower=0> sigma_z;                // depth measurement SE (m), ~0.2
+}
+
+parameters {
+  real mu_log_m;                        // population mean of log(slope)
+  real<lower=0> tau;                    // between-lake SD of log(slope)
+  vector[J] m_raw;                      // non-centred lake offsets
+  real<lower=0> sigma_proc;             // extra misfit: lake isn't really linear (m)
+  vector<lower=0>[J] b;                 // depth at the apparent shoreline (intercept) (m)
+}
+
+transformed parameters {
+  vector<lower=0>[J] m = exp(mu_log_m + tau * m_raw);   // slope per lake (m depth per m distance)
+}
+
+model {
+  // Declarations first
+  vector[N] m_i = m[lake];
+  vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
+
+  // Priors (log scale: exp(-4.2) ~ 0.015;)
+  mu_log_m   ~ normal(-4.2, 1);
+  tau        ~ normal(0, 1);            // half-normal because of lower=0
+  m_raw      ~ std_normal();
+  sigma_proc ~ normal(0, 0.3);          // half-normal
+  b ~ normal(0, b_scale);           // half-normal via lower=0
+
+  // Likelihood
+  z ~ normal(b[lake] + m_i .* d, sd_i); // linear regression: intercept + slope * distance
+}
+
+generated quantities {
+  real m_pop = exp(mu_log_m);                 // median slope across lakes
+  vector[J] littoral_dist = (2.0 - b) ./ m;   // distance where depth reaches 2 m
+  array[N] real z_rep;                        // posterior predictive dist, for checks
+  {
+    vector[N] m_i = m[lake];
+    vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
+    for (n in 1:N) z_rep[n] = normal_rng(b[lake][n] + m_i[n] * d[n], sd_i[n]);
+  }
+}
+```
+
+```{r}
+drop_lake_list <- c(1046, 645, 7128, 7129, 7130)
+
+pts <- pts |>
+  st_drop_geometry() |>
+  filter(!is.na(distance), !is.na(Depth_m)) 
+  # For now, I'm going to drop the crappy ones
+  # filter(!lake_fid %in% drop_lake_list)
+
+lake_f      <- factor(pts$lake_fid)
+lake_levels <- levels(lake_f)          # maps index back to lake_id later
+
+# Assign a higher intercept SD to the lakes with floating mats and steep dropoffs
+flagged <- c(5240, 5918)   # Petäjälampi, Hietalampi, 
+b_scale <- ifelse(lake_levels %in% as.character(flagged), 0.75, 0.1)
+
+stan_data <- list(
+  N       = nrow(pts),
+  J       = nlevels(lake_f),
+  lake    = as.integer(lake_f),
+  d       = pts$distance,              # m
+  z       = pts$Depth_m,               # m
+  b_scale = b_scale,                   # SD of intercept set differently for floating mat lakes
+  sigma_d = 2.5,                       # GNSS error on distances (m)
+  sigma_z = 0.2                        # depth measurement SE (m)
+)
+```
+
+```{r}
+fit <- sampling(model,
+  data    = stan_data,
+  chains  = 4,
+  iter    = 2000,
+  seed    = 1,
+  control = list(adapt_delta = 0.95)   # lakes with very few points can be fiddly
+)
+```
+
+Autocorrelation check: Looks good
+
+```{r}
+stan_ac(fit, pars="m")
+```
+
+```{r}
+print(fit, pars = c("mu_log_m", "tau", "sigma_proc", "m_pop", "m", "b", "littoral_dist"))
+
+stan_plot(fit, pars = "m")
+stan_plot(fit, pars = "b")
+
+stan_plot(fit, pars = "littoral_dist")
+```
+
+## Plot regression line against data
+
+```{r}
+library(ggplot2)
+ggplot(pts, aes(distance, Depth_m, group = lake_nimi)) +
+  geom_point() +
+  ylab("Measured depth (m)") + xlab("Distance to shore (m)") +
+  facet_wrap(~lake_nimi, scale="free")
+
+n_draw <- 500
+J      <- stan_data$J
+lake   <- stan_data$lake
+
+# Lake names in Stan index order (1..J)
+lake_key   <- pts[match(lake_levels, as.character(pts$lake_fid)), c("lake_fid", "lake_nimi")]
+lake_names <- as.character(lake_key$lake_nimi)
+pts$lake_nimi <- factor(pts$lake_nimi, levels = lake_names)
+
+# ---- Posterior predictive ------------------------------------------------
+post   <- rstan::extract(fit, pars = c("m", "b", "sigma_proc"))
+keep   <- sample(nrow(post$m), n_draw)
+m_post <- post$m[keep, , drop = FALSE]
+b_post <- post$b[keep, , drop = FALSE]
+
+curve_df <- bind_rows(lapply(seq_len(J), function(j) {
+  d_max  <- max(pts$distance[lake == j])
+  d_grid <- seq(0, d_max, length.out = 50)
+  mu <- outer(b_post[, j], rep(1, length(d_grid))) +     # like np.outer
+    outer(m_post[, j], d_grid)                       # draws x grid
+  data.frame(
+    lake_nimi = factor(lake_names[j], levels = lake_names),
+    distance  = d_grid,
+    lo  = apply(mu, 2, quantile, 0.025),
+    med = apply(mu, 2, median),
+    hi  = apply(mu, 2, quantile, 0.975)
+  )
+}))
+
+p_line <- ggplot() +
+  geom_ribbon(data = curve_df, aes(distance, ymin = lo, ymax = hi),
+              fill = "steelblue", alpha = 0.3) +
+  geom_line(data = curve_df, aes(distance, med), colour = "steelblue") +
+  geom_point(data = pts, aes(distance, Depth_m)) +
+  labs(x = "Distance to shore (m)", y = "Measured depth (m)") +
+  facet_wrap(~lake_nimi, scales = "free")
+```
+
+## Export slope estimates by lake
+
+```{r}
+m_draws <- rstan::extract(fit, "m")$m                # draws x J matrix
+m_hat   <- data.frame(
+  lake_fid = lake_levels,
+  m_med   = apply(m_draws, 2, median),
+  m_lo    = apply(m_draws, 2, quantile, 0.05),
+  m_hi    = apply(m_draws, 2, quantile, 0.95)
+)
+```
+
+# Apply littoral distance buffer
+
+Reverse buffer each lake by the sampled median littoral distance, then subtract this from the survey lakes layer to get the littoral area polygon
+
+```{r}
+l_draws <- rstan::extract(fit, "littoral_dist")$littoral_dist
+l_hat   <- data.frame(
+  lake_fid = as.integer(lake_levels),
+  lake_nimi = lake_names,
+  l_med   = apply(l_draws, 2, median),
+  l_lo    = apply(l_draws, 2, quantile, 0.05),
+  l_hi    = apply(l_draws, 2, quantile, 0.95)
+)
+
+lakePolys <- lakePolys |> left_join(l_hat, join_by(lakeID == lake_fid))
+
+lake_geom <- st_geometry(lakePolys)
+inner     <- st_buffer(lake_geom, -lakePolys$l_med)   # negative buffer per feature to get pelagic zone
+empty     <- st_is_empty(inner)
+
+littoral <- lake_geom                      # default: the whole lake
+# If the inner area (pelagic zone) is not empty, subtract it from the lake area to get littoral zone.
+littoral[!empty] <- st_difference(lake_geom[!empty], inner[!empty], by_element = TRUE)
+
+littoral_area_poly <- lakePolys
+st_geometry(littoral_area_poly) <- littoral
+
+st_write(littoral_area_poly, 'gpkg/SurveyLakes.gpkg', 'littoral_area', append = FALSE)
+```
+
+Notes on output:
+
+- Looks pretty good overall. Remarkable examples are Iso Vaiskonlampi, Kuutusjarvi
+
+- Maybe add some more "estimated points" to cienesladdu, which had no deep point measurements so the littoral area is over estimated
+
+- This is purely a linear slope issue, but the "shelf" in Orajärvi containing the Phragmites is estimated as deeper than it should be. Otherwise it looks pretty good. Could use an edit.
+
+- Petäjälampi - It got the intercept good, but then the slope is so low that there's no end to it. If we go by th lower limit of the littoral zone estimation it looks pretty good. This is a good example of a lake with very uneven slope (north vs south side).
+
+- Saarelompolo has very non-linear bathymetry. Perhaps I will manually edit it based on the image.
+
+- Littoral zone definition should change with turbidity also of course.
+
+# Raster
+
+Convert lake polygons to outlines
+
+```{r}
+
+```
