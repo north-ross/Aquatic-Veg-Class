@@ -1,0 +1,54 @@
+// This one introduces a more complex prior estimation and between-lake variance parameter tau
+// Hierarchical linear depth ~ distance-to-shore model, one slope m per lake
+
+
+data {
+  int<lower=1> N;                       // number of depth points
+  int<lower=1> J;                       // number of lakes
+  array[N] int<lower=1, upper=J> lake;  // lake index (1..J) for each point
+  vector<lower=0>[N] d;                 // observed distance to shore (m)
+  vector<lower=0>[N] z;                 // measured depth (m)
+  real<lower=0> sigma_d;                // GNSS distance error (m), ~2.5
+  real<lower=0> sigma_z;                // depth measurement SE (m), ~0.2
+}
+
+parameters {
+  real mu_log_m;                        // population mean of log(slope)
+  real<lower=0> tau;                    // between-lake SD of log(slope)
+  vector[J] m_raw;                      // non-centred lake offsets
+  real<lower=0> sigma_proc;             // extra misfit: lake isn't really linear (m)
+}
+
+transformed parameters {
+  vector<lower=0>[J] m = exp(mu_log_m + tau * m_raw);   // slope per lake (m depth per m distance)
+}
+
+model {
+  // Declarations first
+  vector[N] m_i = m[lake];
+  vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
+
+  // Priors (log scale: exp(-4.2) ~ 0.015;)
+  mu_log_m   ~ normal(-4.2, 1);
+  tau        ~ normal(0, 1);            // half-normal because of lower=0
+  m_raw      ~ std_normal();
+  sigma_proc ~ normal(0, 0.3);          // half-normal
+
+  // Likelihood
+  z ~ normal( m_i .* d, sd_i); // linear regression: intercept + slope * distance
+}
+
+generated quantities {
+  real m_pop = exp(mu_log_m);                 // median slope across lakes
+  vector[J] littoral_dist = 2.0 ./ m;         // distance where depth reaches 2 m
+  array[N] real z_rep;                        // posterior predictive dist, for checks
+  vector[N] log_lik;
+  {
+    vector[N] m_i = m[lake];
+    vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
+    for (n in 1:N) {
+      z_rep[n] = normal_rng( m_i[n] * d[n], sd_i[n]);
+      log_lik[n] = normal_lpdf(z[n] | m_i[n] * d[n], sd_i[n]);
+    }
+  }
+}
