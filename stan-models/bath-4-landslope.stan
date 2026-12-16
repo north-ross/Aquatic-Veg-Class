@@ -37,6 +37,8 @@ transformed parameters {
 model {
   // Declarations first
   vector[N] m_i = m[lake];
+  vector[N] m_land_i = m_land[lake];
+  vector[N] sigma_m_land_i = sigma_m_land[lake];
   vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
 
   // Priors
@@ -46,9 +48,11 @@ model {
   sigma_proc ~ normal(0, 0.3);          // half-normal
   b ~ normal(0, b_scale);               // half-normal
 
-  // Likelihood
-  log(m_i) ~ normal(alpha_mland + beta_mland * log(m_land), sigma_m_land);
-  z ~ normal(b[lake] + m_i .* d, sd_i); // linear regression: intercept + slope * distance
+  // Likelihood (linear regressions)
+  // first model the slope based on nearby area
+  m_i ~ normal(alpha_mland + beta_mland * m_land_i, sigma_m_land_i);
+  // Then model depth with intercept + slope * distance
+  z ~ normal(b[lake] + m_i .* d, sd_i); 
 }
 
 generated quantities {

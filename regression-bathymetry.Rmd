@@ -107,7 +107,7 @@ lake_landslopes = c()
 lake_landslopes_sd = c()
 for (i in lake_levels){
   lake_landslopes <- c(lake_landslopes, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "meanSlope"]$meanSlope[1]))
-  lake_landslopes_sd <- c(lake_landslopes, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "sdSlope"]$sdSlope[1]))
+  lake_landslopes_sd <- c(lake_landslopes_sd, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "sdSlope"]$sdSlope[1]))
 }
 # TODO: Fix this  -for now fill NA for Keinolaksonlammit D and E
 lake_landslopes[is.na(lake_landslopes)] <- 0.1
@@ -151,7 +151,7 @@ fit2 <- stan("stan-models/bath-2-error.stan", model_name ="pooling", iter = 4000
 )
 fit3 <- stan("stan-models/bath-3-intercept.stan", model_name ="intercept", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
 
-fit4 <- stan("stan-models/bath-4-landslope.stan", model_name ="landslope", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
+fit4 <- stan("stan-models/bath-4-landslope.stan", model_name ="landslope", iter = 2000, data = stan_data, control = list(adapt_delta = 0.95))
 ```
 
 ## Model comparison
