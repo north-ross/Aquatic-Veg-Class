@@ -431,7 +431,7 @@ classifyGrid <- function(gpkg, lake, classes){
 ```{r}
 # Define starting variables
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
-coverages_gpkg = 'coverages_2026-11-24.gpkg'
+coverages_gpkg = 'coveragegrids/coverages_2026-12-13.gpkg'
 # survey lakes gpkg
 lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes_updated")
 lakeList <- st_layers(coverages_gpkg)$name
@@ -450,7 +450,7 @@ df <- bind_rows(datalist)
 # Fill NAs with 0
 df[is.na(df)] <- 0
 
-st_write(df, "coverage_by_class_Tmask.gpkg", delete_layer = TRUE)
+st_write(df, coverages_gpkg, layer = "classified_all", delete_layer = TRUE)
 ```
 
 ## Get average coverage by single-class cell, use this to adjust classified coverage in multi-class cells
