@@ -13,50 +13,44 @@ data {
   real<lower=0> sigma_z;                // depth measurement SE (m), ~0.2
   
   
-  vector<lower=0, upper=1>[J] m_land;   // mean slope of the nearby area, per lake
-  vector<lower=0>[J] sigma_m_land;      // sd of slope of the nearby area, per lake
+  vector[J] x_land;                     // centered log(land slope), computed in R
 }
 
 parameters {
-  real mu_log_m;                        // population mean of log(slope)
+  real alpha;                           // log slope of a lake with average land slope
+  real beta;                            // elasticity of lake slope to land slope
   real<lower=0> tau;                    // between-lake SD of log(slope)
   vector[J] m_raw;                      // non-centred lake offsets
   real<lower=0> sigma_proc;             // extra misfit: lake isn't really linear (m)
   vector<lower=0>[J] b;                 // depth at the apparent shoreline (intercept) (m)
-  
-  // parameters for land slope to lake slope relation
-  real alpha_mland;
-  real beta_mland;
-  
 }
 
 transformed parameters {
-  vector<lower=0>[J] m = exp(mu_log_m + tau * m_raw);   // slope per lake (m depth per m distance)
+  // slope per lake, inferred from regression of land slope 
+  // hyperparameters alpha, beta and tau, and lake-level parameter m_raw
+  vector<lower=0>[J] m = exp(alpha + beta * x_land + tau * m_raw);
 }
 
 model {
   // Declarations first
   vector[N] m_i = m[lake];
-  vector[N] m_land_i = m_land[lake];
-  vector[N] sigma_m_land_i = sigma_m_land[lake];
   vector[N] sd_i = sqrt(square(sigma_z) + square(sigma_proc) + square(m_i * sigma_d));
 
   // Priors
-  mu_log_m   ~ normal(-4.2, 1);
-  tau        ~ normal(0, 1);            // half-normal because of lower=0
+  alpha      ~ normal(-4.2, 1);
+  beta       ~ normal(0.5, 0.5);
+  tau        ~ normal(0, 0.5);            // half-normal because of lower=0
   m_raw      ~ std_normal();
   sigma_proc ~ normal(0, 0.3);          // half-normal
   b ~ normal(0, b_scale);               // half-normal
 
   // Likelihood (linear regressions)
-  // first model the slope based on nearby area
-  m_i ~ normal(alpha_mland + beta_mland * m_land_i, sigma_m_land_i);
   // Then model depth with intercept + slope * distance
   z ~ normal(b[lake] + m_i .* d, sd_i); 
 }
 
 generated quantities {
-  real m_pop = exp(mu_log_m);                 // median slope across lakes
+  real m_pop = exp(alpha);                    // median slope at average land slope
   vector[J] littoral_dist = (2.0 - b) ./ m;   // distance where depth reaches 2 m
   array[N] real z_rep;                        // posterior predictive dist, for checks
   vector[N] log_lik;

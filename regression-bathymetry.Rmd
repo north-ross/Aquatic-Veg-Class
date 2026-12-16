@@ -104,14 +104,13 @@ lake_levels <- levels(lake_f)          # maps index back to lake_id later
 
 # Get list of lake landslopes in same order
 lake_landslopes = c()
-lake_landslopes_sd = c()
 for (i in lake_levels){
   lake_landslopes <- c(lake_landslopes, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "meanSlope"]$meanSlope[1]))
-  lake_landslopes_sd <- c(lake_landslopes_sd, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "sdSlope"]$sdSlope[1]))
 }
-# TODO: Fix this  -for now fill NA for Keinolaksonlammit D and E
-lake_landslopes[is.na(lake_landslopes)] <- 0.1
-lake_landslopes_sd[is.na(lake_landslopes_sd)] <- 0.05
+# Take log and center on group average
+x <- log(lake_landslopes)
+x_land <- x - mean(x, na.rm = TRUE)   # center
+x_land[is.na(x_land)] <- 0            # lakes without a DEM get the average
 
 # Assign a higher intercept SD to the lakes with floating mats and steep dropoffs
 flagged <- c(5240, 5918)   # Petäjälampi, Hietalampi, 
@@ -123,8 +122,7 @@ stan_data <- list(
   lake         = as.integer(lake_f),
   d            = pts$distance,              # m
   z            = pts$Depth_m,               # m
-  m_land       = lake_landslopes,
-  sigma_m_land = lake_landslopes_sd,
+  x_land       = x_land,
   b_scale      = b_scale,                   # SD of intercept set differently for floating mat lakes
   sigma_d      = 2.5,                       # GNSS error on distances (m)
   sigma_z      = 0.2                        # depth measurement SE (m)
@@ -151,7 +149,7 @@ fit2 <- stan("stan-models/bath-2-error.stan", model_name ="pooling", iter = 4000
 )
 fit3 <- stan("stan-models/bath-3-intercept.stan", model_name ="intercept", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
 
-fit4 <- stan("stan-models/bath-4-landslope.stan", model_name ="landslope", iter = 2000, data = stan_data, control = list(adapt_delta = 0.95))
+fit4 <- stan("stan-models/bath-4-landslope.stan", model_name ="landslope", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
 ```
 
 ## Model comparison
