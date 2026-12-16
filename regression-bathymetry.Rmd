@@ -33,16 +33,16 @@ There is a folder of 10m resolution DEMs of the nearby area by lake. The extent 
 
 ```{r}
 library(terra)
-dem_folder <- "bathymetry/lake-dems"
+dem_folder <- "ML-bathymetry/lake-dems"
 dems.list = list.files(dem_folder, full.names = TRUE, include.dirs = FALSE)
-
+dems.list <- dems.list[!file.info(dems.list)$isdir]
 
 lakePolys$meanSlope <- NA_real_
+lakePolys$sdSlope <- NA_real_
 
 for (dem in dems.list){
   # Get numeric lakeID
   lakeID <- as.integer(sub("^cropped_(\\d+)_.*", "\\1", basename(dem)))
-  print(lakeID)
   
   # sf subsetting needs the trailing comma: rows, columns
   idx     <- which(lakePolys$lakeID == lakeID)
@@ -64,6 +64,7 @@ for (dem in dems.list){
   
   # Get mean slope and write to selLake
   lakePolys$meanSlope[idx] <- global(slope, "mean", na.rm = TRUE)[1, 1]
+  lakePolys$sdSlope[idx] <- global(slope, "sd", na.rm = TRUE)[1, 1]
   
   tmpFiles(remove = TRUE)
 }
@@ -103,26 +104,30 @@ lake_levels <- levels(lake_f)          # maps index back to lake_id later
 
 # Get list of lake landslopes in same order
 lake_landslopes = c()
+lake_landslopes_sd = c()
 for (i in lake_levels){
   lake_landslopes <- c(lake_landslopes, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "meanSlope"]$meanSlope[1]))
+  lake_landslopes_sd <- c(lake_landslopes, st_drop_geometry(lakePolys[lakePolys$lakeID == i, "sdSlope"]$sdSlope[1]))
 }
 # TODO: Fix this  -for now fill NA for Keinolaksonlammit D and E
-lake_landslopes[is.na(lake_landslopes)] <- 0.01
+lake_landslopes[is.na(lake_landslopes)] <- 0.1
+lake_landslopes_sd[is.na(lake_landslopes_sd)] <- 0.05
 
 # Assign a higher intercept SD to the lakes with floating mats and steep dropoffs
 flagged <- c(5240, 5918)   # Petäjälampi, Hietalampi, 
 b_scale <- ifelse(lake_levels %in% as.character(flagged), 0.75, 0.1)
 
 stan_data <- list(
-  N       = nrow(pts),
-  J       = nlevels(lake_f),
-  lake    = as.integer(lake_f),
-  d       = pts$distance,              # m
-  z       = pts$Depth_m,               # m
-  m_land  = lake_landslopes,
-  b_scale = b_scale,                   # SD of intercept set differently for floating mat lakes
-  sigma_d = 2.5,                       # GNSS error on distances (m)
-  sigma_z = 0.2                        # depth measurement SE (m)
+  N            = nrow(pts),
+  J            = nlevels(lake_f),
+  lake         = as.integer(lake_f),
+  d            = pts$distance,              # m
+  z            = pts$Depth_m,               # m
+  m_land       = lake_landslopes,
+  sigma_m_land = lake_landslopes_sd,
+  b_scale      = b_scale,                   # SD of intercept set differently for floating mat lakes
+  sigma_d      = 2.5,                       # GNSS error on distances (m)
+  sigma_z      = 0.2                        # depth measurement SE (m)
 )
 ```
 
@@ -145,6 +150,7 @@ fit1 <- stan("stan-models/bath-1-simple.stan",
 fit2 <- stan("stan-models/bath-2-error.stan", model_name ="pooling", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95) 
 )
 fit3 <- stan("stan-models/bath-3-intercept.stan", model_name ="intercept", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
+
 fit4 <- stan("stan-models/bath-4-landslope.stan", model_name ="landslope", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
 ```
 
@@ -168,6 +174,12 @@ print("LOO comparison")
 loo_compare(loo1[[1]], loo2[[1]], loo3[[1]], loo4[[1]])
 # Compare WAIC
 print("WAIC comparison")
+data.frame(
+  simple = loo1[[2]]$estimates, 
+  pooled = loo2[[2]]$estimates, 
+  intercept = loo3[[2]]$estimates, 
+  landslope = loo4[[2]]$estimates
+)
 loo_compare(loo1[[2]], loo2[[2]], loo3[[2]], loo4[[2]])
 ```
 
