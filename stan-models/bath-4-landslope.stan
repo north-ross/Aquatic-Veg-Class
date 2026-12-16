@@ -1,6 +1,6 @@
 // Hierarchical linear depth ~ distance-to-shore model, one slope m per lake
 // This one builds on model 3 by measuring the mean slope of the DEM area around
-// the lake and using this as the prior value for m.
+// the lake and using this as a covariate predictor for m.
 
 data {
   int<lower=1> N;                       // number of depth points

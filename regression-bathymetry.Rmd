@@ -133,10 +133,10 @@ stan_data <- list(
 
 Four candidate models:
 
-1.  This one does not include between-lake variance as a parameter, its very simple and probably bad
-2.  This one includes between-lake variance
-3.  This one includes an intercept to account for lakes which have a steep dropoff
-4.  This one uses the mean slope from the nearby DEM (lake buffer = $\sqrt A$) as the prior mean slope
+1.  A simple no-pooling model with no hyperparameters, will probably be really bad.
+2.  A partial-pooling hierarchical model that uses hyperparameters `mu_log_m`, `m_raw`, `sigma_proc` and `tau` to infer lake-level slope and intercept parameters.
+3.  Building on 2, this one includes an intercept to account for lakes which have a steep dropoff at the shore.
+4.  Building on 3, it uses the mean slope of the nearby area (from DEM cropped to $\sqrt A_{lake}$ m around the lake) as a covariate to predict slope.
 
 ```{r}
 fit1 <- stan("stan-models/bath-1-simple.stan",
@@ -145,7 +145,7 @@ fit1 <- stan("stan-models/bath-1-simple.stan",
   iter = 4000,
   control = list(adapt_delta = 0.95)   # Reduce step size during warmup - makes inference better when we have few points, but sampling slower
 )
-fit2 <- stan("stan-models/bath-2-error.stan", model_name ="pooling", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95) 
+fit2 <- stan("stan-models/bath-2-pooling.stan", model_name ="pooling", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95) 
 )
 fit3 <- stan("stan-models/bath-3-intercept.stan", model_name ="intercept", iter = 4000, data = stan_data, control = list(adapt_delta = 0.95))
 
@@ -181,19 +181,21 @@ data.frame(
 loo_compare(loo1[[2]], loo2[[2]], loo3[[2]], loo4[[2]])
 ```
 
-Autocorrelation check: Looks good
+Seems that models 3 and 4 are similar, but 3 is a bit better at predicting our points. Note that this probably isn't the best metric for me, since I'm more interested in how the littoral area polygon looks in practice. And it seems like using the median littoral distance value, these are basically the same anyways.
+
+\
+In theory I could try validating each model against manually-drawn estimates of the littoral zone for some lakes with IoU, or see how well the vegetated area is contained in the littoral zone, but I don't really have time for this.
+
+For now, I'll just use the median littoral distance as predicted by model 3.
 
 ```{r}
-stan_ac(fit4, pars="m")
-```
+summary(fit3, pars = c("mu_log_m", "tau", "sigma_proc", "m_pop", "m", "b", "littoral_dist"))$summary
 
-```{r}
-summary(fit4, pars = c("mu_log_m", "tau", "sigma_proc", "m_pop", "m", "b", "littoral_dist"))$summary
+stan_plot(fit3, pars = "m")
+stan_plot(fit3, pars = "b")
 
-stan_plot(fit4, pars = "m")
-stan_plot(fit, pars = "b")
-
-stan_plot(fit, pars = "littoral_dist")
+stan_plot(fit3, pars = "littoral_dist")
+stan_plot(fit4, pars = "littoral_dist")
 ```
 
 ## Plot regression line against data
@@ -215,7 +217,7 @@ lake_names <- as.character(lake_key$lake_nimi)
 pts$lake_nimi <- factor(pts$lake_nimi, levels = lake_names)
 
 # ---- Posterior predictive ------------------------------------------------
-post   <- rstan::extract(fit4, pars = c("m", "b", "sigma_proc"))
+post   <- rstan::extract(fit3, pars = c("m", "b", "sigma_proc"))
 keep   <- sample(nrow(post$m), n_draw)
 m_post <- post$m[keep, , drop = FALSE]
 b_post <- post$b[keep, , drop = FALSE]
@@ -234,6 +236,9 @@ curve_df <- bind_rows(lapply(seq_len(J), function(j) {
   )
 }))
 
+# This isn't working....
+curve_df <- curve_df |> arrange(curve_df, lake_nimi)
+
 p_line <- ggplot() +
   geom_ribbon(data = curve_df, aes(distance, ymin = lo, ymax = hi),
               fill = "steelblue", alpha = 0.3) +
@@ -243,52 +248,41 @@ p_line <- ggplot() +
   facet_wrap(~lake_nimi, scales = "free")
 ```
 
-## Export slope estimates by lake
-
-```{r}
-m_draws <- rstan::extract(fit4, "m")$m                # draws x J matrix
-m_hat   <- data.frame(
-  lake_fid = lake_levels,
-  m_med   = apply(m_draws, 2, median),
-  m_lo    = apply(m_draws, 2, quantile, 0.05),
-  m_hi    = apply(m_draws, 2, quantile, 0.95)
-)
-```
-
-I should do some AIC comparisons different models. Ideas:
-
-- One without an intercept
-
-- One without the depth measurement error thing
-
-# Apply littoral distance buffer
+# Create inferred littoral area polygons
 
 Reverse buffer each lake by the sampled median littoral distance, then subtract this from the survey lakes layer to get the littoral area polygon
 
 ```{r}
-l_draws <- rstan::extract(fit, "littoral_dist")$littoral_dist
-l_hat   <- data.frame(
-  lake_fid = as.integer(lake_levels),
-  lake_nimi = lake_names,
-  l_med   = apply(l_draws, 2, median),
-  l_lo    = apply(l_draws, 2, quantile, 0.05),
-  l_hi    = apply(l_draws, 2, quantile, 0.95)
-)
+getLittoralArea <- function(stanfit, outname){
+  l_draws <- rstan::extract(stanfit, "littoral_dist")$littoral_dist
+  
+  l_hat   <- data.frame(
+    lake_fid = as.integer(lake_levels),
+    lake_nimi = lake_names,
+    l_med   = apply(l_draws, 2, median)
+  )
+  
+  lakePolys_dist <- lakePolys |>
+    st_drop_geometry() |>
+    left_join(l_hat, join_by(lakeID == lake_fid))
+  
+  lake_geom <- st_geometry(lakePolys)
+  inner     <- st_buffer(lake_geom, -lakePolys_dist$l_med)   # negative buffer per feature to get pelagic zone
+  empty     <- st_is_empty(inner)
+  
+  littoral <- lake_geom                      # default: the whole lake
+  # If the inner area (pelagic zone) is not empty, subtract it from the lake area to get littoral zone.
+  littoral[!empty] <- st_difference(lake_geom[!empty], inner[!empty], by_element = TRUE)
+  
+  littoral_area_poly <- lakePolys
+  st_geometry(littoral_area_poly) <- littoral
+  
+  st_write(littoral_area_poly, 'gpkg/SurveyLakes.gpkg', outname, append = FALSE)
+}
 
-lakePolys <- lakePolys |> left_join(l_hat, join_by(lakeID == lake_fid))
-
-lake_geom <- st_geometry(lakePolys)
-inner     <- st_buffer(lake_geom, -lakePolys$l_med)   # negative buffer per feature to get pelagic zone
-empty     <- st_is_empty(inner)
-
-littoral <- lake_geom                      # default: the whole lake
-# If the inner area (pelagic zone) is not empty, subtract it from the lake area to get littoral zone.
-littoral[!empty] <- st_difference(lake_geom[!empty], inner[!empty], by_element = TRUE)
-
-littoral_area_poly <- lakePolys
-st_geometry(littoral_area_poly) <- littoral
-
-st_write(littoral_area_poly, 'gpkg/SurveyLakes.gpkg', 'littoral_area', append = FALSE)
+getLittoralArea(fit3, "littoral_area_3")
+getLittoralArea(fit4, "littoral_area_4")
+# Now that I can visually compare these, they're basically identical...
 ```
 
 Notes on output:
