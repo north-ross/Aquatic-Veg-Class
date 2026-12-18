@@ -154,11 +154,18 @@ getLakeGrid <- function(ndvi_bbox, lakePoly){
   grid_corner <- round(corner/10, 0)*10
   
   lake_grid <- st_make_grid(ndvi_bbox, cellsize=10, offset=grid_corner)
-  
-  # Keep only cells touching the lake polygon(s)
   lakeGeom <- st_transform(st_geometry(lakePoly), st_crs(lake_grid))
-  hits <- lengths(st_intersects(lake_grid, lakeGeom)) > 0
-  lake_grid[hits]
+  
+  # Index the first lake polygon touched and keep only the cells touching lakes
+  hits  <- st_intersects(lake_grid, lakeGeom)
+  first <- vapply(hits, function(i) if (length(i)) i[1] else NA_integer_, integer(1))
+  keep  <- !is.na(first)
+  
+  # Return sf object with attributes
+  st_sf(
+    lakeID   = lakePoly$lakeID[first[keep]],
+    geometry = lake_grid[keep]
+  )
 }
 ```
 
@@ -173,25 +180,40 @@ TODO: remove cells that are partially null? Or record the non-null area?
 $$c=\frac{1}{n}\sum_{i=1}^n f_i 
 \begin{cases}
     1,  &b \le x_i \\
-    \frac{x_i-a}{(b-a)}, & a \le x_i  <  b \\
+    \frac{x_i-a}{b-a}, & a \le x_i  <  b \\
     0, & x_i < a
 \end{cases}$$
 
 ```{r}
-getFractionalCoverage <- function(ndvi, grid){
-  # First apply the classification to the NDVI
-  cutoffs <- c(0, 0.5)
-  classifiedNDVI <- ifel(ndvi < cutoffs[1], 0,
-                         ifel(ndvi < cutoffs[2], ndvi / (cutoffs[2] - cutoffs[1]), 1))
-  print("classfied NDVI")
+getFractionalCoverage <- function(x, grid, a=0, b=0.5){
+  # First apply the classification to the vegetation index
+  classifiedVI <- ifel(x < a, 0,
+                         ifel(x < b, (x - a) / (b - a), 1))
+  print("classfied VI")
   # set output field name
-  names(classifiedNDVI) <- "coverage"   
+  names(classifiedVI) <- "coverage"   
   
   # Now do zonal stats to get mean over the grid
   # TODO: Differentiate between 1 nodata pixel (ignore in mean)
-  zonalOut <- zonal(classifiedNDVI, grid, fun="mean", na.rm=TRUE, as.polygons=TRUE)
+  zonalOut <- zonal(classifiedVI, grid, fun="mean", na.rm=TRUE, as.polygons=TRUE)
   return(zonalOut)
 }
+```
+
+Temporary: Assign temporary a and b values for the most unusual lakes
+
+```{r}
+# Set default values for most lakes
+a_b_list <- rep(list(list(a = 0, b = 0.5)), 25)
+
+# Update a few of the very dark or light lakes with my estimates for better thresholds
+a_b_list[[11]] <-list(a=0.2, b=0.6)# Petäjälampi
+a_b_list[[12]] <-list(a=0.2, b=0.6)# Koutujärvi
+
+
+a_b_list[[13]] <-list(a=-0.1, b=0.4)# Kuutusjärvi
+a_b_list[[14]] <-list(a=-0.1, b=0.4)# Nangujärvi
+a_b_list[[15]] <-list(a=-0.1, b=0.4)# Valkiajärvi
 ```
 
 ## Execute functions over all ortho
@@ -313,7 +335,10 @@ exportCoverageFromOrthos <- function(lakeDir, lakePolys, useCache=TRUE, exportIn
     # Generate grid
     ndvi_bbox <- st_as_sf(st_as_sfc(st_bbox(ndvi)))
     grid <- getLakeGrid(ndvi_bbox, lakePoly)
-    coverage <- getFractionalCoverage(evi, vect(grid))
+    
+    # Use specified threshold parameters for coverage
+    pars<- a_b_list[[groupID]]
+    coverage <- getFractionalCoverage(evi, vect(grid), a=pars$a, b=pars$b)
     print("Got EVI coverage grid")
 
     # Write coverage grid to gpkg
@@ -341,7 +366,7 @@ lakesPath = "/home/northross/Documents/Thesis_Data/Aquatic-Veg-Class/gpkg/Survey
 lakePolys = read_sf(lakesPath, "SurveyLakes_updated")
 
 # Set to TRUE to used cached images if they exist
-useCache = TRUE
+useCache = FALSE
 # Set to true to skip a file if its final output already exists
 skipCompleted = FALSE
 # And whether to export intermediate files
@@ -431,7 +456,7 @@ classifyGrid <- function(gpkg, lake, classes){
 ```{r}
 # Define starting variables
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
-coverages_gpkg = 'coveragegrids/coverages_2026-12-13.gpkg'
+coverages_gpkg = 'coveragegrids/coverages_2026-12-17.gpkg'
 # survey lakes gpkg
 lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes_updated")
 lakeList <- st_layers(coverages_gpkg)$name
@@ -477,6 +502,12 @@ classMeans <- sapply(classVec, function(cl) {
     return(grandMean) 
   }
 })
+
+# Manually set Tt to be 1
+# Its mean gets biased since most pure-land cells are dropped
+classMeans["Tt"] <- 1.0
+
+
 barplot(classMeans)
 ```
 
@@ -500,24 +531,58 @@ adjustClassCoverage <- function(df, classMeans, exclude = c("unknown")) {
   df
 }
 
-df_adj <- adjustClassCoverage(df, classMeans)
+df_adj <- adjustClassCoverage(df, classMeans) |>
+  mutate(aVeg = coverage - Tt) # Total aquatic veg coverage, e.g. non-terrestrial
 
 # Sanity check: classes (incl. unknown) still sum to coverage
-class_cols <- setdiff(names(df_adj), c("coverage", "grid_id", "groupID", "geom"))
+class_cols <- setdiff(names(df_adj), c("coverage", "aVeg", "lakeID", "grid_id", "groupID", "geom"))
 stopifnot(all(abs(rowSums(st_drop_geometry(df_adj)[class_cols]) - df_adj$coverage) < 1e-9))
-
-st_write(df, "coverage_by_class_Tmask.gpkg", layer = "adjusted_coveragebyclass", delete_layer = TRUE)
 
 ```
 
-## Summarize coverage by lake
+## Summarize coverage by lake littoral zone
+
+### Use the slope and intercept values from the bathymetry model to predict depths for each grid cell
+
+See regression-bathymetry.Rmd for how to get the output median m and b values saved to lake_slopes.csv
+
+```{r}
+# Convert lakePolys to lines
+lakeLines <- st_boundary(st_geometry(lakePolys))
+
+# Distance from centroid to shore
+d_grid <- st_distance(st_centroid(df_adj), lakeLines)
+df_adj$distance     <- as.numeric(apply(d_grid, 1, min))
+
+# Get median m and b draws from the best model by lake
+m_hat <- read.csv("lakeslopes.csv")
+
+# Apply depth calculation. Note this is probably only vaguely accurate in the littoral zone
+df_adj <- df_adj |>
+  left_join(m_hat, by = c("lakeID" = "lake_fid")) |>
+  mutate(depth = m_med * distance + b_med)
+
+
+st_write(df_adj, coverages_gpkg, layer = "adjusted_coveragebyclass", delete_layer = TRUE)
+```
+
+Get estimated mean depth by lake (definitely not accurate
+
+```{r}
+mean_z <- df_adj |>
+  st_drop_geometry() |> 
+  group_by(groupID) |>
+```
+
+Now that we have the depth, report the vegetation coverage as a fraction of the surveyed littoral zone, e.g. area under 2m
 
 ```{r}
 class_cols <- intersect(classVec, names(df_adj))
-class_cols <- c(class_cols, "unknown") # re-add unknown
+class_cols <- c(class_cols, "unknown", "aVeg") # re-add unknown and total aquatic Ved
 
 cov_by_lake <- df_adj |>
   st_drop_geometry() |> 
+  filter(depth <= 2) |> # only summarize littoral zone
   group_by(groupID) |>
   summarise(
     covMean = mean(coverage),
@@ -554,11 +619,11 @@ lines(cov_by_lake$Spg_Mean, col="green")
 library(ggplot2)
 
 long <- cov_by_lake |>
-  select(groupID, Y, logArea, ends_with("_Mean")) |>
-  pivot_longer(ends_with("_Mean"), names_to = "Class", values_to = "Mean",
-               names_pattern = "(.*)_Mean")
+  select(groupID, Y, logArea, ends_with("_Count")) |>
+  pivot_longer(ends_with("_Count"), names_to = "Class", values_to = "Count",
+               names_pattern = "(.*)_Count")
 
-ggplot(long, aes(Y, Mean, colour = Class)) + geom_point() + facet_wrap(~Class, scales="free")
+ggplot(long, aes(Y, Count, colour = Class)) + geom_point() + facet_wrap(~Class, scales="free")
 ```
 
 ```{r}
