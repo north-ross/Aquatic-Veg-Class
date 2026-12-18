@@ -24,7 +24,7 @@ Using HMSC. Coming soon
 ## Machine-learning derived bathymetry
 This ended up not producing useful results, but I included the scripts used in here anyways under the `ML-bathymetry` folder. I used the model from Martinsen et al. 2023 which was trained on Danish lakes, available on [GitHub](https://github.com/KennethTM/autoencoder-for-lake-bathymetry). Unfortunately, the estimates produced by this were much too deep and the relationship between predicted and my limited measured depth points was less clear than a simple linear distance-to-shore model, so I ended up going with that. Perhaps retraining the data on the few lakes in Northern Finland that have measured bathymetry would work better.
 
-I did end up using the nearby DEMs buffered to the square of the lake area as an input in my bathymetry regression model.
+I did end up using the nearby DEMs buffered to the square of the lake area as an input in my bathymetry regression model, but it didn't have much of an effect.
 
 ## Manual ground control points
 I saved the GCPs used to georeference my merged orthos to the NLS ortho image in the `manual_gcps` folder. 
@@ -39,6 +39,7 @@ I saved the GCPs used to georeference my merged orthos to the NLS ortho image in
 ||Nymphaea            | Ny                      | _Nymphaea alba_ was found in a few lakes in the south            |
 | Menyanthes          | Menyanthes              | Mt                                                               | _Menyanthes trifoliata_        |
 | Sedges              | Carex rostrata          | Cr                                                               | _Carex rostrata_               |
+|| Carex aquitalis    | Ca                      | _Carex aquitalis_                                               |
 || Carex lasiocarpa    | Cl                      | _Carex lasiocarpa_                                               |
 || Carex utriculata    | Cu                      | _Carex utriculata_                                               |
 || Eriophorum          | Cea                     | _Eriophorum angustifolium_                                       |
@@ -46,10 +47,11 @@ I saved the GCPs used to georeference my merged orthos to the NLS ortho image in
 | Grasses             | Phragmites              | Pa                                                               | _Phragmites australis_         |
 | Other plants        | Potamogeton perfoliatus | Opp                                                              | _Potamogeton perfoliatus_      |
 || Potamogeton alpinus | Opa                     | _Potamogeton alpinus_                                            |
-|| Ranunculus          | Ors                     | _Ranunculus schmalhausenii_                                      |
+|| Ranunculus          | Ora                     | _Ranunculus schmalhausenii_                                      |
 || Juncus              | Ojs                     | _Juncus filiformis_                                              |
 || Lysimachia          | Olt                     | _Lysimachia thyrsiflora_                                         |
 || Hippuris            | Ohv                     | _Hippuris vulgaris_                                              |
+|| Moss mats           | Omm                     | Floating mats of Sphagnum or brown mosses
 
   : Vegetation classes used for image classification.
 :::
