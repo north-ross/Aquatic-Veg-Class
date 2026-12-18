@@ -83,7 +83,7 @@ Between-lake log slope SD ($\tau$): Half-normal distribution. 0 most likely, dec
 ```{r}
 # "Prior predictive check"
 x = seq(-7,-1.5, length=50)
-plot(exp(x), dnorm(x, -4.2, 1))
+plot(exp(x), dnorm(x, -4.2, 1), type="l")
 ```
 
 ```{r}
@@ -183,6 +183,14 @@ loo_compare(loo1[[2]], loo2[[2]], loo3[[2]], loo4[[2]])
 
 Seems that models 3 and 4 are similar, but 3 is a bit better at predicting our points. Note that this probably isn't the best metric for me, since I'm more interested in how the littoral area polygon looks in practice. And it seems like using the median littoral distance value, these are basically the same anyways.
 
+Comparison of variance explained between 3 and 4:
+
+```{r}
+tau3 <- summary(fit3, "tau")$summary[,"mean"]
+tau4 <- summary(fit4, "tau")$summary[,"mean"]
+1 - tau4 ^2 / tau3 ^2
+```
+
 \
 In theory I could try validating each model against manually-drawn estimates of the littoral zone for some lakes with IoU, or see how well the vegetated area is contained in the littoral zone, but I don't really have time for this.
 
@@ -217,10 +225,23 @@ lake_names <- as.character(lake_key$lake_nimi)
 pts$lake_nimi <- factor(pts$lake_nimi, levels = lake_names)
 
 # ---- Posterior predictive ------------------------------------------------
+sim_z <- function(m, b, sigma_proc, d, lake, sigma_d, sigma_z) {
+  sigma_proc <- as.numeric(sigma_proc)
+  n   <- nrow(m)
+  m_i <- m[, lake, drop = FALSE]                       # draws x N
+  b_i <- b[, lake, drop = FALSE]
+  d_i <- matrix(d, n, length(d), byrow = TRUE)
+  mu  <- b_i + m_i * d_i
+  # sigma_proc has length n = nrow, so it recycles down each column (one value per draw)
+  sd  <- sqrt(sigma_z^2 + sigma_proc^2 + (m_i * sigma_d)^2)
+  mu + sd * matrix(rnorm(length(mu)), n)
+}
 post   <- rstan::extract(fit3, pars = c("m", "b", "sigma_proc"))
 keep   <- sample(nrow(post$m), n_draw)
 m_post <- post$m[keep, , drop = FALSE]
 b_post <- post$b[keep, , drop = FALSE]
+z_post <- sim_z(m_post, b_post, post$sigma_proc[keep], stan_data$d, lake,
+                stan_data$sigma_d, stan_data$sigma_z)
 
 curve_df <- bind_rows(lapply(seq_len(J), function(j) {
   d_max  <- max(pts$distance[lake == j])
@@ -235,9 +256,29 @@ curve_df <- bind_rows(lapply(seq_len(J), function(j) {
     hi  = apply(mu, 2, quantile, 0.975)
   )
 }))
+to_long <- function(zrep) {
+  data.frame(
+    lake_nimi = factor(rep(lake_names[lake], each = nrow(zrep)), levels = lake_names),
+    z         = as.vector(zrep)                         # column-major: matches rep(each=)
+  )
+}
+plot_ppc <- function(zrep, title, xlim) {
+  ggplot(to_long(zrep), aes(z)) +
+    geom_histogram(aes(y = after_stat(density)), binwidth = 0.1,
+                   fill = "grey70", colour = NA) +
+    geom_rug(data = pts, aes(x = Depth_m), inherit.aes = FALSE,
+             colour = "firebrick", linewidth = 0.6) +
+    facet_wrap(~lake_nimi, scales = "free_y") +
+    coord_cartesian(xlim = xlim) +        # zoom only; density still uses all draws
+    labs(title = title, x = "Depth (m)", y = "Density",
+         subtitle = "Grey = simulated depths at the observed distances; red ticks = measured depths")
+}
+p_post  <- plot_ppc(z_post,  "Posterior predictive check", xlim = c(-1, 3))
 
-# This isn't working....
-curve_df <- curve_df |> arrange(curve_df, lake_nimi)
+# Sort alphabetically
+alpha_levels <- sort(unique(lake_names))   # alphabetical
+curve_df$lake_nimi <- factor(curve_df$lake_nimi, levels = alpha_levels)
+pts$lake_nimi      <- factor(pts$lake_nimi,      levels = alpha_levels)
 
 p_line <- ggplot() +
   geom_ribbon(data = curve_df, aes(distance, ymin = lo, ymax = hi),
@@ -245,8 +286,10 @@ p_line <- ggplot() +
   geom_line(data = curve_df, aes(distance, med), colour = "steelblue") +
   geom_point(data = pts, aes(distance, Depth_m)) +
   labs(x = "Distance to shore (m)", y = "Measured depth (m)") +
-  facet_wrap(~lake_nimi, scales = "free")
+  facet_wrap(~lake_nimi,scales = "free_x")
 ```
+
+Note - posterior predictive checks have some negative depth values. Should I restrict this?
 
 # Create inferred littoral area polygons
 
@@ -304,20 +347,25 @@ Notes on output:
 Add distance to shore to coverage grid, then use $z_i=m_{j}d_i + b_j$ to get depth
 
 ```{r}
+# Get median m and b draws from the best model by lake
+draws <- rstan::extract(fit3, c("m", "b"))
+m_hat   <- data.frame(
+  lake_fid = lake_levels,
+  m_med   = apply(draws$m, 2, median),
+  b_med   = apply(draws$b, 2, median)
+)
+
+write.csv(m_hat, "lakeslopes.csv")
+```
+
+```{r}
+
 grid_path = "coveragegrids/coverages_2026-12-13.gpkg"
 grid = st_read(grid_path, layer="classified_all")
 
 # Distance from centroid to shore
 d_mat <- st_distance(st_centroid(grid), lakeLines)
 grid$distance     <- as.numeric(apply(d_mat, 1, min))
-
-# Get median m and b draws from the best model by lake
-draws <- rstan::extract(fit4, c("m", "b"))
-m_hat   <- data.frame(
-  lake_fid = lake_levels,
-  m_med   = apply(draws$m, 2, median),
-  b_med   = apply(draws$b, 2, median),
-)
 
 # Apply depth calculation. Note this is probably only vaguely accurate in the littoral zone
 grid$depth <- m_hat[[grid$lakeID, m_med]] * grid$distance + m_hat[[grid$lakeID , b_med]]
