@@ -1,0 +1,20 @@
+Species,E_wmean,F_wmean,S_wmean,Family,Genus,Code
+Carex aquatilis,100,0,0,Cyperaceae,Carex,Ca
+Carex lasiocarpa,100,0,0,Cyperaceae,Carex,Cl
+Carex rostrata,100,0,0,Cyperaceae,Carex,Cr
+Carex utriculata,100,0,0,Cyperaceae,Carex,Cu
+Equisetum fluviatile,90,0,9,Equisetaceae,Equisetum,Ef
+Eriophorum angustifolium,95,2.5,2.5,Cyperaceae,Eriophorum,Cea
+Hippuris vulgaris,58.66666667,0,38,Plantaginaceae,Hippuris,Ohv
+Juncus filiformis,100,0,0,Juncaceae,Juncus,Ojf
+Lysimachia thyrsiflora,96.66666667,0,3.333333333,Primulaceae,Lysimachia,Olt
+Menyanthes trifoliata,100,0,0,Menyanthaceae,Menyanthes,Mt
+"Moss mats (Sphagnum, Fontinalis)",0,100,0,,,Omm
+Nuphar lutea,5,66.42857143,26.42857143,Nymphaeaceae,Nuphar,Nu
+Nymphaea alba,1.333333333,93.33333333,3.333333333,Nymphaeaceae,Nymphaea,Ny
+Phragmites australis,100,0,0,Poaceae,Phragmites,Pa
+Potamogeton alpinus,0,27,73,Potamogetonaceae,Potamogeton,Opa
+Potamogeton berchtoldii,0,0,100,Potamogetonaceae,Potamogeton,Opb
+Potamogeton perfoliatus,0,2.352941176,97.64705882,Potamogetonaceae,Potamogeton,Opp
+Ranunculus aquatilis,11.11111111,19.44444444,65,Ranunculaceae,Ranunculus,Ora
+Sparganium angustifolium,4.285714286,85.71428571,8.571428571,Typhaceae,Sparganium,Spg
