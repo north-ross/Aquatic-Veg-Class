@@ -5,23 +5,39 @@ output: html_document
 
 # Sample from coverage cell
 Start with stratified sampling of vegetated cells in each lake. 
+
+Sample based on aquatic vegetation. When scoring, don't count the terrestrial points as vegetated
+
 For each sampled cell, generate an image with dot overlay for analysis
 ```{r}
-classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
-coverage = st_read('coveragegrids/coverages_2026-12-13.gpkg', layer="classified_all")
+library(dplyr)
+coverage = st_read('coveragegrids/coverages_2026-12-17.gpkg', layer="adjusted_coveragebyclass")
 
-# 1. pick cells, stratified by current coverage
-set.seed(42)
-picks <- df |>
-  st_drop_geometry() |>
-  mutate(bin = cut(coverage, c(0, .1, .3, .6, 1), include.lowest = TRUE)) |>
-  group_by(groupID, bin) |>
+# 1. pick cells, stratified by current coverage estimate and distance to shore
+set.seed(99)
+picks <- coverage |>
+  # st_drop_geometry() |>
+  # Don't sample mostly-land cells as these are a waste of time (efficiency filter)
+  filter(Tt < 0.8) |>
+  mutate(
+    # Choose cells that represent different percentage strata, and within these pick different distances to shore
+    bin = cut(aVeg, c(0, .001, .1, .5, 1), include.lowest = TRUE),
+    dist_half = ntile(distance, 2)) |>
+  group_by(groupID, bin, dist_half) |>
   slice_sample(n = 5) |>
   ungroup()
-# pandas: df.groupby(["groupID", "bin"]).sample(n=3)
+
+# Check sampling evenness
+barplot(table(picks$bin))
+hist(picks$aVeg)
+hist(coverage[coverage$aVeg > 0,]$aVeg)
+boxplot(coverage$aVeg, picks$aVeg)
+
+# temp: export picks to check them out
+st_write(picks, 'temp/picks.gpkg', layer="picks4")
 
 # 2. one PNG per cell with a 6x6 dot grid
-make_chip <- function(cell_geom, ortho, out_png, n = 6) {
+make_chip <- function(cell_geom, ortho, out_png, n = 10) {
   e <- ext(vect(cell_geom))
   chip <- crop(ortho, e)
   xs <- seq(xmin(e), xmax(e), length.out = n + 2)[2:(n + 1)]
@@ -31,6 +47,11 @@ make_chip <- function(cell_geom, ortho, out_png, n = 6) {
   points(expand.grid(xs, ys), pch = 3, col = "yellow", cex = 1.5)
   dev.off()
 }
+```
+## Inspect plots
+
+```{r}
+make_chip()
 ```
 
 # Regression
@@ -54,66 +75,13 @@ cell_hist <- function(index_rast, cells_sf) {
 ```
 
 
-```{stan, output.var="model1"}
-
-functions {
-  // piecewise-linear cover curve at the bin midpoints
-  vector cover_curve(vector x_mid, real a, real b) {
-    int B = num_elements(x_mid);
-    vector[B] f;
-    for (k in 1:B)
-      f[k] = fmin(1, fmax(0, (x_mid[k] - a) / (b - a)));
-    return f;
-  }
-}
-data {
-  int<lower=1> N;                          // scored cells
-  int<lower=1> L;                          // lakes (may include unscored lakes)
-  int<lower=1> B;                          // histogram bins
-  array[N] int<lower=1, upper=L> lake;
-  array[N] int<lower=1> n_tot;             // dots scored (valid)
-  array[N] int<lower=0> n_veg;             // dots on vegetation
-  vector[B] x_mid;
-  matrix[N, B] H;                          // rows sum to 1
-}
-parameters {
-  real mu_a;
-  real<lower=0> sigma_a;
-  real mu_w;                               // log(b - a)
-  real<lower=0> sigma_w;
-  vector[L] z_a;
-  vector[L] z_w;
-  real<lower=0> phi;                       // beta-binomial precision
-}
-transformed parameters {
-  vector[L] a = mu_a + sigma_a * z_a;
-  vector[L] b = a + exp(mu_w + sigma_w * z_w);   // enforces b > a
-}
-model {
-  mu_a    ~ normal(0.1, 0.1);
-  sigma_a ~ normal(0, 0.1);
-  mu_w    ~ normal(log(0.5), 0.5);
-  sigma_w ~ normal(0, 0.3);
-  z_a ~ std_normal();
-  z_w ~ std_normal();
-  phi ~ gamma(2, 0.05);
-
-  for (i in 1:N) {
-    real c = H[i] * cover_curve(x_mid, a[lake[i]], b[lake[i]]);
-    c = fmin(fmax(c, 1e-3), 1 - 1e-3);
-    n_veg[i] ~ beta_binomial(n_tot[i], c * phi, (1 - c) * phi);
-  }
-}
-generated quantities {
-  vector[N] c_hat;
-  vector[N] log_lik;
-  for (i in 1:N) {
-    real c = H[i] * cover_curve(x_mid, a[lake[i]], b[lake[i]]);
-    c = fmin(fmax(c, 1e-3), 1 - 1e-3);
-    c_hat[i]   = c;
-    log_lik[i] = beta_binomial_lpmf(n_veg[i] | n_tot[i], c * phi, (1 - c) * phi);
-  }
-}
+```{r}
+scores$lake_idx <- as.integer(factor(scores$groupID, levels = all_lake_ids))  # 1..L
+fit <- rstan::stan("fvc-1.stan", data = list(
+  N = nrow(scores), L = length(all_lake_ids), B = 100,
+  lake = scores$lake_idx, n_tot = scores$n_total, n_veg = scores$n_veg,
+  x_mid = x_mid, H = H),
+  chains = 4, iter = 2000, control = list(adapt_delta = 0.95))
 ```
 
 
