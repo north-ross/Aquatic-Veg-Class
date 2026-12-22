@@ -597,7 +597,7 @@ cov_by_lake <- df_adj |>
   left_join(st_drop_geometry(lakePolys[,c("lakeID", "nimi", lake_covars)]), by = "lakeID")
 
 # Export to CSV for reading by HMSC
-write.csv(cov_by_lake, "HMSC/cov_by_lake.csv")
+write.csv(cov_by_lake, "HMSC/data_input/cov_by_lake.csv")
 ```
 
 ```{r}
