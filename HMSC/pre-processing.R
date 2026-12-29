@@ -2,8 +2,16 @@
 
 # Main data source
 df <- read.csv("HMSC/data_input/cov_by_lake.csv", row.names = 1)
+rownames(df) <- df$lakeID
 
-# 1. Get YData by removing covariates
+# 1. Species trait data
+# Assign floating-emergent-submerged data from the Yang et al. 2023 data
+traitData <- read.csv("HMSC/data_input/EFS-Traits_Yang2026.csv")
+
+# Future - also get leaf area from TRY database or Jack or Pauli's measurements
+write.csv(traitData, "HMSC/data_processed/traitData.csv")
+
+# 2. Get YData by removing covariates
 covars <- c(
   "nimi",
   "groupID", 
@@ -27,13 +35,6 @@ write.csv(YData, "HMSC/data_processed/YData.csv")
 envData <- df[,names(df) %in% covars]
 write.csv(envData, "HMSC/data_processed/envData.csv")
 
-# 3. Species trait data
-# Assign floating-emergent-submerged data from the Yang et al. 2023 data
-traitData <- read.csv("HMSC/data_input/EFS-Traits_Yang2026.csv")
-
-# Future - also get leaf area from TRY database or Jack or Pauli's measurements
-write.csv(traitData, "HMSC/data_processed/traitData.csv")
-
 # 4. Taxonomy
 library(dplyr)
 library(rgbif)
@@ -52,6 +53,11 @@ matched <- name_backbone_checklist(
 taxonomy <- left_join(matched, names_df, by=join_by(verbatim_name == scientificName)) %>%
   select(Code, verbatim_name, matchType,
          any_of(c("status", "phylum", "class", "order", "family", "genus")))
+
+# Taxonomy tree
+tax <- taxonomy %>% mutate(across(c(class, order, family, genus, Code), factor))
+tree <- as.phylo(~class/order/family/genus/Code, data = tax, collapse = FALSE)
+tree$edge.length <- rep(1, nrow(tree$edge))
 
 # Export
 write.csv(taxonomy, "HMSC/data_processed/taxonomy.csv")
