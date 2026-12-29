@@ -12,4 +12,37 @@ depthPt <- read_sf(depthpath, layer="depth_measurement_lakes")
 
 table(depthPt$lake_nimi)
 hist(depthPt$Depth_cm)
+mean(depthPt$Depth_cm)
+sd(depthPt$Depth_cm)
+```
+
+Bathymetry sample points regression
+
+```{r}
+sampledDepthPath <- "bathymetry/sampled_depth_points.gpkg"
+df <- read_sf(sampledDepthPath)
+
+plot(df$Depth_m, df$predicted_depth_m)
+
+# Remove the ones that barely had any real measurements: Hannu-setä, Soavveljavvrras, Taimenlampi Koutujärvi
+remove_list = c(71, 2355, 3900, 6923)
+df = subset(df, !lake_fid %in% remove_list)
+```
+
+```{r}
+library(ggplot2)
+
+# Scatter plot by group
+ggplot(df, aes(Depth_m, predicted_depth_m, group = lake_nimi)) +
+  geom_point() +
+  xlab("Measured depth (m)") + ylab("Predicted depth (m)") +
+  facet_wrap(~lake_nimi, scale="free")
+```
+
+```{r}
+# Distance to shore
+ggplot(df, aes(Depth_m, distance, group = lake_nimi)) +
+  geom_point() +
+  ylab("Measured depth (m)") + xlab("Distance to shore (m)") +
+  facet_wrap(~lake_nimi, scale="free")
 ```
