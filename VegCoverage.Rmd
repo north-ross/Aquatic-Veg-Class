@@ -23,7 +23,7 @@ Preprocessing:
 
 1.  Mask glint areas based on the attached polygon, assign these to -1 on NDVI
 2.  Mask shadows by filtering by low NIR values, assign these -1 on NDVI
-3.  Mask terrestrial areas from the VegClassPoly, assign these to NA
+3.  Assign terrestrial areas to 1 to make the classification estimations more accurate??
 
 ### NDAVI / WAVI
 
@@ -447,7 +447,7 @@ classifyGrid <- function(gpkg, lake, classes){
 classes = st_read('gpkg/VegClassPolys.gpkg', layer="VegClassPolys")
 # Remove Tt from classes
 # classes <- classes[classes$Class != "Tt",]
-coverages_gpkg = 'coveragegrids/coverages_2026-12-17.gpkg'
+coverages_gpkg = 'coveragegrids/coverages_2026-12-22.gpkg'
 # survey lakes gpkg
 lakePolys <- st_read('gpkg/SurveyLakes.gpkg', layer="SurveyLakes_updated")
 lakeList <- st_layers(coverages_gpkg)$name
@@ -465,13 +465,13 @@ for (lake in lakeList){
 df <- bind_rows(datalist)
 # Fill NAs with 0
 df[is.na(df)] <- 0
-
-st_write(df, coverages_gpkg, layer = "classified_all", delete_layer = TRUE)
 ```
 
 ## Get average coverage by single-class cell, use this to adjust classified coverage in multi-class cells
 
 Now that I have a baseline, I can estimate the average coverage that this species has when it exists alone, then use this to update the multi-class cells.
+
+TODO: This seems to be greatly underestimating Nuphar... investigate
 
 ```{r}
 # Get list of classes
@@ -486,7 +486,7 @@ grandMean <- mean(df[aquaticVeg,]$coverage)
 classMeans <- sapply(classVec, function(cl) {
   if (!cl %in% names(df)) return(NA_real_)
   x <- df[[cl]]
-  single <- x > 0 & abs(df$coverage - x) < 1e-5
+  single <- x > 1e-4 & abs(df$coverage - x) < 1e-4
   if (length(x[single]) > 2){
     return (mean(x[single]))
   } else {
@@ -498,6 +498,9 @@ classMeans <- sapply(classVec, function(cl) {
 # Manually set Tt to be 1
 # Its mean gets biased since most pure-land cells are dropped
 classMeans["Tt"] <- 1.0
+
+# Manually set Nu to 0.18 based on observations of typical 100% Nuphar representative cells
+classMeans["Nu"] <- 0.18
 
 
 barplot(classMeans)
@@ -547,7 +550,8 @@ d_grid <- st_distance(st_centroid(df_adj), lakeLines)
 df_adj$distance     <- as.numeric(apply(d_grid, 1, min))
 
 # Get median m and b draws from the best model by lake
-m_hat <- read.csv("lakeslopes.csv")
+m_hat <- read.csv("lakeslopes.csv", row.names = 1)
+rownames(m_hat) <- m_hat$lake_fid
 
 # Apply depth calculation. Note this is probably only vaguely accurate in the littoral zone
 df_adj <- df_adj |>
@@ -588,8 +592,8 @@ cov_by_lake <- df_adj |>
         Mean  = ~ mean(.x, na.rm = TRUE)
         # Sd    = ~ sd(.x, na.rm = TRUE)
       ),
-      # .names = "{.col}_{.fn}"        # e.g. Nu_Count, Nu_Mean, Nu_Sd
-      .names = "{.col}" 
+      .names = "{.col}_{.fn}"        # e.g. Nu_Count, Nu_Mean, Nu_Sd
+      # .names = "{.col}" 
     ),
     .groups = "drop"
   ) |>
@@ -597,7 +601,7 @@ cov_by_lake <- df_adj |>
   left_join(st_drop_geometry(lakePolys[,c("lakeID", "nimi", lake_covars)]), by = "lakeID")
 
 # Export to CSV for reading by HMSC
-write.csv(cov_by_lake, "HMSC/data_input/cov_by_lake.csv")
+# write.csv(cov_by_lake, "HMSC/data_input/cov_by_lake.csv")
 ```
 
 ```{r}
