@@ -131,9 +131,23 @@ write.csv(assess, "coveragegrids/assessment.csv", row.names=FALSE)
 # Regression
 
 ## Build histograms for each cell
-To make fitting the model less computationally intensive, group the ~200x200 pixels in each cells into 100-band histograms from -1 to 1. Then, for cells which are partially land, reduce their measured coverage by the same percentage used to get the aquatic veg fraction.
+To make fitting the model less computationally intensive, group the ~200x200 pixels in each cells into 100-bin histograms from -1 to 1. Then, for cells which are partially land, reduce their measured coverage by the same percentage used to get the aquatic veg fraction.
+
+Note - a minor issue - in the EVI, most values between -1 and -0.3 are very rare in the histogram (except -1 because of how I intentionally assign it to some glint areas). Could experiment with unequal bin sizes to get better precision on the numbers we're actually interested in.
 
 ```{r}
+# Drop group 10 (Keinolaskonlammit) for now
+scores <- read.csv("coveragegrids/assessment.csv")
+picks <- st_read('coveragegrids/assessed_cells.gpkg')
+
+scores <- scores[!scores$groupID == 10,]
+picks <- picks[!picks$groupID == 10, ]
+
+# Calculate scores
+scores$n_total <- 100
+scores$lake_idx <- as.integer(factor(scores$groupID))
+
+
 bins  <- seq(-1, 1, length.out = 101)                 # 100 bins
 x_mid <- (bins[-1] + bins[-length(bins)]) / 2
 
@@ -169,10 +183,6 @@ H_adj <- H * share                   # scales row i by share[i]; rows now sum to
 
 ```{r}
 library(rstan)
-scores <- read.csv("coveragegrids/assessment.csv")
-scores$n_total <- 100 - scores$n_land
-scores$lake_idx <- as.integer(factor(scores$groupID))  # 1..L
-
 # Note - some cells are unscored - remove these from BOTH histograms and CSV...
 
 stanData <- list(
