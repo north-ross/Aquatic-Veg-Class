@@ -11,52 +11,121 @@ Sample based on aquatic vegetation. When scoring, don't count the terrestrial po
 For each sampled cell, generate an image with dot overlay for analysis
 ```{r}
 library(dplyr)
-coverage = st_read('coveragegrids/coverages_2026-12-17.gpkg', layer="adjusted_coveragebyclass")
+library(sf)
+coverage = st_read('coveragegrids/coverages_2026-12-22.gpkg', layer="adjusted_coveragebyclass")
 
 # 1. pick cells, stratified by current coverage estimate and distance to shore
 set.seed(99)
 picks <- coverage |>
   # st_drop_geometry() |>
   # Don't sample mostly-land cells as these are a waste of time (efficiency filter)
-  filter(Tt < 0.8) |>
+  filter(Tt < 0.8, aVeg > 1e-5) |>
+  group_by(groupID) |>
   mutate(
-    # Choose cells that represent different percentage strata, and within these pick different distances to shore
-    bin = cut(aVeg, c(0, .001, .1, .5, 1), include.lowest = TRUE),
-    dist_half = ntile(distance, 2)) |>
-  group_by(groupID, bin, dist_half) |>
+    # Stratified sampling along uneven quantiles to ensure sampling from the upper levels in each lake
+    bin = cut(percent_rank(aVeg), c(0, .2, .8, .9, 1), include.lowest = TRUE)) |>
+  group_by(groupID, bin) |>
   slice_sample(n = 5) |>
   ungroup()
 
 # Check sampling evenness
 barplot(table(picks$bin))
 hist(picks$aVeg)
-hist(coverage[coverage$aVeg > 0,]$aVeg)
+hist(coverage[coverage$aVeg > 1e-5,]$aVeg)
 boxplot(coverage$aVeg, picks$aVeg)
 
 # temp: export picks to check them out
-st_write(picks, 'temp/picks.gpkg', layer="picks4")
+st_write(picks, 'temp/picks.gpkg', layer="picks7", append=FALSE)
+```
+## Create image plots
+My main concern here is that some vegetation (Spg, Ef) requires very low maximum NIR values (around 0.04) to be visible in an image, so when it's next to very high-reflectance things like Carex or land vegetation it becomes invisible since the band is stretched too far. This means I won't be able to count these in the images. 
 
+```{r}
+library(terra)
 # 2. one PNG per cell with a 6x6 dot grid
-make_chip <- function(cell_geom, ortho, out_png, n = 10) {
+make_chip <- function(cell_geom, ortho, out_png, rgb, n, nir.max) {
   e <- ext(vect(cell_geom))
   chip <- crop(ortho, e)
   xs <- seq(xmin(e), xmax(e), length.out = n + 2)[2:(n + 1)]
   ys <- seq(ymin(e), ymax(e), length.out = n + 2)[2:(n + 1)]
+  
+  # Default: per-band 2-98% linear stretch to 0-255
+  img <- stretch(chip[[rgb]], minq = 0.02, maxq = 0.98)
+
+  # If nir.max is given, map NIR 0..nir.max to 0..255 (higher values saturate)
+  if (!is.null(nir.max) && 4 %in% rgb) {
+    img[[which(rgb == 4)]] <- stretch(chip[[4]], smin = 0, smax = nir.max)
+  }
+
   png(out_png, 700, 700)
-  plotRGB(chip, r = 1, g = 2, b = 3, stretch = "lin", axes = FALSE, mar = 0)
+  plotRGB(img, r = 1, g = 2, b = 3, scale = 255, axes = FALSE, mar = 0)
   points(expand.grid(xs, ys), pch = 3, col = "yellow", cex = 1.5)
   dev.off()
 }
-```
-## Inspect plots
 
-```{r}
-make_chip()
+# Generate evaluation images for each ortho
+orthos_path = "/media/northross/New Volume/Orthos"
+lakeDirs.list = list.dirs(orthos_path, recursive=FALSE)[1:25]
+
+chipsFromOrtho <- function(lakeDir, n=10, nir.max=NULL){
+  # Get merged ortho path
+  georefOrtho <- file.path(lakeDir, 
+                         paste("outputs/merged_clamped_georef_", basename(lakeDir), ".tif", sep=""))
+  mergedOrtho <- file.path(lakeDir, 
+                         paste("outputs/merged_clamped_", basename(lakeDir), ".tif", sep=""))
+  if (file.exists(georefOrtho)) {
+    ortho <- rast(georefOrtho)
+  } else {
+    ortho <- rast(mergedOrtho)
+  }
+  
+  # Get groupID and select its picks
+  groupID = as.integer(substring(basename(lakeDir),1,2))
+  lakePicks = picks[picks$groupID == groupID, ]
+  
+  # Generate image for each cell
+  for (i in lakePicks$grid_id) {
+    cell_geom <- st_geometry(lakePicks[lakePicks$grid_id == i,])
+    
+    # Generate RGB and false color composite
+    str_i <-sprintf("%04d", i)
+    str_group <- sprintf("%02d", groupID)
+    
+    out_png <- paste("coveragegrids/eval_images/", str_group, "_i", str_i, "_n", n,"_fcc", ".png", sep="")
+    make_chip(cell_geom, ortho, out_png, c(4,1,2), n, nir.max)
+    
+    
+    out_png <- paste("coveragegrids/eval_images/",str_group, "_i", str_i, "_n", n,"_rgb",  ".png", sep="")
+    make_chip(cell_geom, ortho, out_png, c(1,2,3), n, nir.max)
+  }
+}
+
+# Loop over all images to get them
+for (lakeDir in lakeDirs.list) {
+  chipsFromOrtho(lakeDir)
+}
+
+# For Tuulisjarvi replace the false color images with a shorter reflectance scale
+chipsFromOrtho(lakeDirs.list[7], n=10, nir.max=0.03)
+chipsFromOrtho(lakeDirs.list[8], n=10, nir.max=0.1)
+chipsFromOrtho(lakeDirs.list[18], n=10, nir.max=0.06)
+chipsFromOrtho(lakeDirs.list[20], n=10, nir.max=0.03)
+chipsFromOrtho(lakeDirs.list[25], n=10, nir.max=0.08)
+
+# Create empty CSV to fill in
+assess <- data.frame(
+  groupID = picks$groupID,
+  grid_id = picks$grid_id
+)
+# Sort by group, grid
+assess <- assess[order(assess[,1], assess[,2]), ]
+write.csv(assess, "coveragegrids/assessment.csv", row.names=FALSE)
 ```
 
 # Regression
 
 ## Build histograms for each cell
+To make fitting the model less computationally intensive, group the ~200x200 pixels in each cells into 100-band histograms from -1 to 1. Then, for cells which are partially land, reduce their measured coverage by the same percentage used to get the aquatic veg fraction.
 
 ```{r}
 bins  <- seq(-1, 1, length.out = 101)                 # 100 bins
@@ -68,19 +137,35 @@ cell_hist <- function(index_rast, cells_sf) {
   vals <- vals[!is.na(vals$v), ]
   t(sapply(seq_len(nrow(cells_sf)), function(i) {
     v <- vals$v[vals$ID == i]
-    # numpy equivalent: np.histogram(v, bins)[0] / len(v)
     tabulate(findInterval(v, bins, all.inside = TRUE), nbins = 100) / length(v)
   }))
 }
+
+H <- cell_hist( , picks)
+
+share <- picks$aVeg / picks$coverage     # per cell, from the old adjusted coverages
+H_adj <- H * share                   # scales row i by share[i]; rows now sum to share
+# pandas analogue: H * share[:, None]
 ```
 
 
 ```{r}
+scores <- read.csv("coveragegrids/assessment.csv")
+scores$n_total <- 100 - scores$n_land
 scores$lake_idx <- as.integer(factor(scores$groupID, levels = all_lake_ids))  # 1..L
-fit <- rstan::stan("fvc-1.stan", data = list(
-  N = nrow(scores), L = length(all_lake_ids), B = 100,
-  lake = scores$lake_idx, n_tot = scores$n_total, n_veg = scores$n_veg,
-  x_mid = x_mid, H = H),
+
+stanData <- list(
+  N = nrow(scores), 
+  L = length(all_lake_ids), 
+  B = 100,
+  lake = scores$lake_idx, 
+  n_tot = scores$n_total, 
+  n_veg = scores$n_aVeg,
+  x_mid = x_mid, H = H_adj
+)
+
+fit <- stan("fvc-1.stan", 
+       data = stanData,
   chains = 4, iter = 2000, control = list(adapt_delta = 0.95))
 ```
 

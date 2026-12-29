@@ -5,6 +5,7 @@
 *.gpkg*
 *.qgz
 *.pyc
+*.png
 
 # Private
 .private/*
