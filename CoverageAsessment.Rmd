@@ -67,17 +67,23 @@ make_chip <- function(cell_geom, ortho, out_png, rgb, n, nir.max) {
 orthos_path = "/media/northross/New Volume/Orthos"
 lakeDirs.list = list.dirs(orthos_path, recursive=FALSE)[1:25]
 
-chipsFromOrtho <- function(lakeDir, n=10, nir.max=NULL){
-  # Get merged ortho path
+# Helper function to find lake ortho in directory
+getOrthoFromLakeDir <- function(lakeDir){
+    # Get merged ortho path
   georefOrtho <- file.path(lakeDir, 
                          paste("outputs/merged_clamped_georef_", basename(lakeDir), ".tif", sep=""))
   mergedOrtho <- file.path(lakeDir, 
                          paste("outputs/merged_clamped_", basename(lakeDir), ".tif", sep=""))
   if (file.exists(georefOrtho)) {
-    ortho <- rast(georefOrtho)
+    return ( rast(georefOrtho) )
   } else {
-    ortho <- rast(mergedOrtho)
+    return ( rast(mergedOrtho) )
   }
+}
+
+chipsFromOrtho <- function(lakeDir, n=10, nir.max=NULL){
+  
+  ortho <- getOrthoFromLakeDir (lakeDir)
   
   # Get groupID and select its picks
   groupID = as.integer(substring(basename(lakeDir),1,2))
@@ -100,7 +106,7 @@ chipsFromOrtho <- function(lakeDir, n=10, nir.max=NULL){
   }
 }
 
-# Loop over all images to get them
+# Loop over all images to save them
 for (lakeDir in lakeDirs.list) {
   chipsFromOrtho(lakeDir)
 }
@@ -132,31 +138,46 @@ bins  <- seq(-1, 1, length.out = 101)                 # 100 bins
 x_mid <- (bins[-1] + bins[-length(bins)]) / 2
 
 cell_hist <- function(index_rast, cells_sf) {
+  # Extract raster from cells
   vals <- terra::extract(index_rast, terra::vect(cells_sf))   # cols: ID, value
   names(vals)[2] <- "v"
   vals <- vals[!is.na(vals$v), ]
+  # For extracted rasters, group the pixel values in the designated bins and report as a matrix with 100 cols
   t(sapply(seq_len(nrow(cells_sf)), function(i) {
     v <- vals$v[vals$ID == i]
     tabulate(findInterval(v, bins, all.inside = TRUE), nbins = 100) / length(v)
   }))
 }
 
-H <- cell_hist( , picks)
+# Get empty matrix with 100 cols
+H <- matrix(ncol = 100, nrow=0)
+# Loop over the rasters and add the histograms for the selected cells
+# PROBLEM - In my scoring CSV its sorted by groupID then grid_id, so I replicated that here
+# But I'm worried about a possible mismatch. Can I instead save the histograms along with the relevant group and grid IDs
+# so I can join all the parts together on this?
+for (i in seq_len(25)) {
+  evi <- rast(file.path(lakeDirs.list[i], "outputs/evi.tif"))
+  groupCells <- picks[picks$groupID == i, ] %>% arrange(grid_id)
+  H <- rbind(H, cell_hist(evi, groupCells))
+}
 
+# Adjust to only include aquatic veg
 share <- picks$aVeg / picks$coverage     # per cell, from the old adjusted coverages
 H_adj <- H * share                   # scales row i by share[i]; rows now sum to share
-# pandas analogue: H * share[:, None]
 ```
 
 
 ```{r}
+library(rstan)
 scores <- read.csv("coveragegrids/assessment.csv")
 scores$n_total <- 100 - scores$n_land
-scores$lake_idx <- as.integer(factor(scores$groupID, levels = all_lake_ids))  # 1..L
+scores$lake_idx <- as.integer(factor(scores$groupID))  # 1..L
+
+# Note - some cells are unscored - remove these from BOTH histograms and CSV...
 
 stanData <- list(
   N = nrow(scores), 
-  L = length(all_lake_ids), 
+  L = 25, 
   B = 100,
   lake = scores$lake_idx, 
   n_tot = scores$n_total, 
@@ -164,7 +185,7 @@ stanData <- list(
   x_mid = x_mid, H = H_adj
 )
 
-fit <- stan("fvc-1.stan", 
+fit <- stan("stan-models/fvc-1.stan", 
        data = stanData,
   chains = 4, iter = 2000, control = list(adapt_delta = 0.95))
 ```
